@@ -1,4 +1,6 @@
-# Tsuki — Real-Time Neural Rendering Suite
+# Tsuki — `arch/hit-v2` (HiT-NeuralGI v2)
+
+> **Branch Focus (`arch/hit-v2`):** Dedicated architecture track for **HiT-NeuralGI v2** — 14-channel G-buffer + motion inputs, Deep-Skip Temporal Cache (`8L -> 2L`), `8.2 KB` Zero-Leak Soft Prompt style packs (`weights/style_packs/`), and TensorRT export (`export/build_tensorrt_plans.py`). See [`BRANCHING.md`](BRANCHING.md) for all architecture & engine tracks.
 
 **Flagship Module (`v0.1.0`): HiT-NeuralGI** — Real-Time Forward Neural Global Illumination via Geometry-Guided Dynamic Token Grouping, Deep-Skip Temporal Caching (`8L -> 2L`), `8.2 KB` Zero-Leak Soft Prompts, and Dual-Engine TensorRT Deployment (**Unity 2022.3 URP 14 up to 180 FPS** on RTX 5060 Laptop + **Vulkan MoerEngine**).
 
