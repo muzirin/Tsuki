@@ -1,0 +1,8 @@
+torch>=2.4.0
+numpy>=1.26.0
+safetensors>=0.4.3
+lpips>=0.1.4
+onnx>=1.16.0
+tqdm>=4.66.0
+Pillow>=10.0.0
+matplotlib>=3.8.0

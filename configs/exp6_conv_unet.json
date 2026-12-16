@@ -1,0 +1,13 @@
+{
+  "name": "exp6_conv_unet",
+  "img_size": 256,
+  "patch_size": 8,
+  "in_channels": 10,
+  "use_roughness": false,
+  "out_channels": 3,
+  "router_type": "conv_unet",
+  "router_input": "direct_only",
+  "rho_target": 1.0,
+  "m_cap_ratio": 1.0,
+  "softplus_beta": 5.0
+}

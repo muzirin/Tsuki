@@ -1,0 +1,29 @@
+{
+  "scene_id": "sponza",
+  "split": "test",
+  "use_scene_cameras": false,
+  "anchors": [
+    {"loc": [-9.4, 0.3, 1.6], "target": [6.0, 0.3, 2.5], "lens_mm": 28.0},
+    {"loc": [9.0, -0.2, 1.6], "target": [-6.0, 0.2, 2.5], "lens_mm": 28.0},
+    {"loc": [-6.5, -1.5, 1.7], "target": [4.5, 2.0, 3.2], "lens_mm": 26.0},
+    {"loc": [6.5, 1.5, 1.7], "target": [-4.5, -2.0, 3.2], "lens_mm": 26.0},
+    {"loc": [-4.5, -1.6, 1.5], "target": [5.0, 1.8, 3.8], "lens_mm": 26.0},
+    {"loc": [4.5, 1.6, 1.5], "target": [-5.0, -1.8, 3.8], "lens_mm": 26.0},
+    {"loc": [-9.0, 0.2, 5.4], "target": [5.0, 0.4, 2.2], "lens_mm": 26.0},
+    {"loc": [9.0, -0.2, 5.4], "target": [-5.0, -0.4, 2.2], "lens_mm": 26.0}
+  ],
+  "pos_jitter": [0.7, 0.45, 0.25],
+  "target_jitter": [1.5, 1.2, 0.6],
+  "rot_jitter": [0.08, 0.02, 0.25],
+  "lens_jitter_ratio": [0.85, 1.15],
+  "raycast_check": true,
+  "min_clearance_m": 0.40,
+  "min_forward_dist_m": 1.50,
+  "lights": {
+    "move_point_area": false,
+    "sun_rot_jitter_deg": [12.0, 10.0, 180.0],
+    "energy_scale": [0.8, 1.8],
+    "color_temp_jitter": true,
+    "sky_strength_scale": [0.9, 1.8]
+  }
+}

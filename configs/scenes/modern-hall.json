@@ -1,0 +1,28 @@
+{
+  "scene_id": "modern_hall",
+  "split": "train",
+  "use_scene_cameras": true,
+  "anchors": [
+    {"loc": [5.0, -2.0, 1.65], "target": [-5.0, 0.5, 1.80], "lens_mm": 18.0},
+    {"loc": [5.0, -0.5, 1.70], "target": [-4.0, -0.8, 1.60], "lens_mm": 20.0},
+    {"loc": [1.5, -1.0, 1.70], "target": [-7.0, 1.0, 2.20], "lens_mm": 20.0},
+    {"loc": [-1.0, 0.0, 1.80], "target": [-8.0, 0.8, 2.40], "lens_mm": 20.0},
+    {"loc": [-3.0, 0.5, 2.20], "target": [6.0, -2.0, 1.50], "lens_mm": 20.0}
+  ],
+  "pos_jitter": [0.45, 0.35, 0.20],
+  "target_jitter": [1.2, 0.8, 0.40],
+  "rot_jitter": [0.08, 0.03, 0.25],
+  "lens_jitter_ratio": [0.85, 1.15],
+  "raycast_check": true,
+  "min_clearance_m": 0.45,
+  "min_forward_dist_m": 2.00,
+  "lights": {
+    "move_point_area": false,
+    "sun_rot_jitter_deg": [20.0, 8.0, 90.0],
+    "energy_scale": [0.7, 1.5],
+    "color_temp_jitter": true,
+    "sky_strength_scale": [0.7, 1.4],
+    "perturb_emissives": true,
+    "emissive_scale": [0.7, 1.6]
+  }
+}

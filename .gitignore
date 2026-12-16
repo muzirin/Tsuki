@@ -1,0 +1,35 @@
+# Python / IDE
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.vscode/
+.idea/
+wandb/
+
+# Datasets, heavy binaries & build outputs
+data/
+assets/scenes/
+*.onnx
+*.plan
+*.pt
+*.pth
+*.ckpt
+*.exr
+*.blend
+*.dll
+*.so
+*.lib
+*.exp
+*.pdb
+build/
+bin/
+
+# LaTeX intermediates (keep sources & compiled PDF via Release)
+paper/*.aux
+paper/*.bbl
+paper/*.blg
+paper/*.brf
+paper/*.log
+paper/*.out
+paper/*.pdf

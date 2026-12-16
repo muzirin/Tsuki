@@ -1,0 +1,424 @@
+\documentclass{jcgt}
+
+\usepackage{booktabs}
+\usepackage{subcaption}
+
+\setciteauthor{Li Shuling}
+\setcitetitle{Tsuki / HiT-NeuralGI: Real-Time Forward Neural Global Illumination}
+\setheadtitle{Tsuki / HiT-NeuralGI}
+\submitted{December 2026}
+
+\begin{document}
+\sloppy
+\emergencystretch=2.2em
+
+\title{\textbf{Tsuki / HiT-NeuralGI}: Real-Time Forward Neural Global Illumination via Geometry-Guided Dynamic Token Grouping, Deep-Skip Temporal Caching, and Dual-Engine Deployment}
+
+\author{Li Shuling \\
+        Jilin University, China \\
+        \small Code \& Weights: \url{https://github.com/muzirin/Tsuki}}
+
+\teaser{
+  \includegraphics[width=\textwidth]{figures/fig_architecture.png}
+  \caption{\textbf{HiT-NeuralGI Overview.} Stage~1 encodes G-buffer and HDR-normalized direct lighting into fine-grained tokens ($N=1024$ at $256^2, p=8$). Stage~2 groups co-planar tokens into compact Neural Radiosity Patches via GPU-parallel \texttt{SlotRouter} ($408$ slots, $39.8\%$ budget) or \texttt{BipartiteSoftRouter}. Stage~3 performs global radiosity transport in an 8-layer QK-Norm bottleneck ($D_b=512$). Stage~4 softly ungroups patches, fuses high-frequency skip details (\texttt{HighFreqDetailExpert}), and outputs log-space indirect radiance for full-resolution Normal/Depth-guided JBU and ACES compositing.}
+  \label{fig:arch}
+}
+
+\maketitle
+
+\begin{abstract}
+Real-time global illumination (GI) remains challenging for complex dynamic scenes without dedicated multi-bounce path tracing, while recent multi-step diffusion neural renderers incur multi-second latencies and latent VAE blurring. We present \textbf{HiT-NeuralGI}, the flagship module of the open-source \textbf{Tsuki} real-time neural rendering suite, which formulates diffuse and full multi-bounce indirect illumination as a single-pass forward G-buffer neural radiosity problem. Built around a ${\sim}30.1\text{M}$-parameter hourglass transformer (\textbf{HiT-Small}), the network dynamically groups co-planar low-frequency patches into compact \emph{Neural Radiosity Patches} at $40\%$ bottleneck token capacity, followed by soft ungrouping, a residual \texttt{HighFreqDetailExpert} skip branch, and Normal/Depth-guided Joint Bilateral Upsampling (JBU). On 11-scene Cycles path-traced training data, our decoupled load-balanced \texttt{SlotRouter} (\texttt{exp5c\_bal}, $38.68$ GFLOPs) outperforms both a $100\%$-token Uniform ViT ($83.16$ GFLOPs, $+0.55\text{ dB}$ PSNR on unseen \emph{Sponza}) and a matched $106.43$-GFLOPs ConvNeXt U-Net ($+1.08\text{ dB}$ on \emph{Sponza}), executing at $4.24\text{ ms}$ ($236.0\text{ FPS}$) at $256^2$ in \texttt{torch.compile} BF16 on Blackwell \texttt{sm\_120}. We further introduce \textbf{HiT-NeuralGI v2}, extending the model to 14 physical channels (roughness, spherical-harmonics environment hint, full indirect target) with a GPU-resident \emph{Deep-Skip Temporal Cache} ($8\text{L}$ Keyframe $\to 2\text{L}$ Delta, $1.046\text{ ms}$ FP16 ONNX on RTX~5090) and zero-leak $8.2\text{ KB}$ Soft Prompt style packs. Finally, we demonstrate dual real-time engine deployment in Nanjing University's Vulkan \texttt{MoerEngine} and \textbf{Unity 2022.3 URP~14}, reaching up to \textbf{180~FPS} peak on a laptop RTX~5060 via albedo demodulation/re-modulation, depth-validated reprojection, half-resolution temporal accumulation with $3\times3$ variance clipping, and full-resolution URP SSAO---while candidly documenting FP16/BF16 TensorRT long-horizon Delta oscillation and cross-domain failure modes.
+\end{abstract}
+
+% =========================================================================
+\section{Introduction}
+\label{sec:intro}
+
+Multi-bounce indirect illumination---diffuse color bleeding, ambient occlusion (AO), and soft indirect shadows---anchors visual realism in computer graphics. Offline path tracers such as Blender Cycles~\cite{blender2026cycles} solve the rendering equation accurately via Monte Carlo integration, whereas real-time engines rely on precomputed lightmaps, voxel/probe approximations, or hardware ray tracing paired with heavy spatiotemporal denoising (e.g., SVGF~\cite{schied2017svgf}). Meanwhile, recent neural rendering methods built on video or image diffusion backbones~\cite{liang2025diffusionrenderer,zeng2024rgbx} achieve impressive visual fidelity but inherit two structural bottlenecks: (1) pixel-to-latent VAE encoding degrades sharp geometric silhouettes and high-frequency textures, and (2) iterative denoising over uniform spatial patches wastes quadratic self-attention compute on large, co-planar diffuse walls, ceilings, and floors.
+
+We observe that the rendering equation naturally decomposes by spatial frequency. Albedo textures and primary direct-shadow edges vary at high pixel frequencies, whereas diffuse indirect irradiance is inherently smooth and coherent within planar surfaces---a property classical radiosity exploits~\cite{hadadan2021neural}. By feeding G-buffer channels and cheap single-bounce direct radiance directly to a single-pass neural shader at low resolution and delegating sharp texture and silhouette preservation to full-resolution direct lighting plus Normal/Depth-guided Joint Bilateral Upsampling (JBU)~\cite{kopf2007jbu}, multi-step stochastic sampling becomes unnecessary for diffuse bounce prediction.
+
+Building upon dynamic hierarchical token grouping~\cite{hit2026} and bipartite token merging~\cite{bolya2023tome}, we introduce \textbf{HiT-NeuralGI}, the first module of the \textbf{Tsuki} open-source rendering suite. Replacing serial average-linkage clustering with Tensor-Core-friendly static-capacity routers (\texttt{BipartiteSoftRouter} and load-balanced \texttt{SlotRouter}) yields compact \emph{Neural Radiosity Patches} in a single forward pass with zero graph breaks under \texttt{torch.compile(fullgraph=True)} and static ONNX/TensorRT export. Extending from our v1 MVP to \textbf{v2}, we add physical environment cues, a Deep-Skip Temporal Cache that reduces bottleneck depth from 8 layers to 2 on Delta frames, and $8.2\text{ KB}$ Soft Prompt stylization packs that guarantee near-exact zero-leak identity on unstyled PBR frames.
+
+Our main contributions are summarized as follows:
+\begin{enumerate}
+  \item \textbf{Geometry-Guided Dynamic Radiosity Grouping:} A ${\sim}30.1\text{M}$-parameter single-pass hourglass transformer (\texttt{HiT-Small}) with a decoupled load-balanced \texttt{SlotRouter} ($39.8\%$ token budget) and \texttt{HighFreqDetailExpert} skip fusion, surpassing both $100\%$-token ViT ($2.15\times$ GFLOPs) and a matched ConvNeXt U-Net ($2.75\times$ GFLOPs) on blind cross-scene tests while eliminating $10\text{k}\to30\text{k}$ overfitting.
+  \item \textbf{Controlled Router Collapse Diagnosis:} Through slot utilization telemetry and $2\times2$ factorial ablations, we expose how unregularized slot routing can appear artificially strong via single-slot ambient collapse ($1.3/408$ active slots), and demonstrate that decoupled encoding plus Switch-style load balancing~\cite{fedus2022switch} restores structured edge-dense patches ($2.02\times$ boundary token density) and superior multi-scene LPIPS.
+  \item \textbf{HiT-NeuralGI v2 Temporal Caching \& 8 KB Soft Prompts:} A 14-channel architecture (\texttt{indirect\_full}) with a GPU-resident Deep-Skip Temporal Cache ($8\text{L} \to 2\text{L}$, $1.046\text{ ms}$ FP16 ONNX on RTX~5090) and magnitude-gated prefix K/V + Zero-Init FiLM stylization adapters requiring only $4{,}096$ trainable floats ($8{,}288\text{ B}$) per held-out look.
+  \item \textbf{Dual Real-Time Engine Deployment \& Failure Audit:} End-to-end TensorRT~10.13 integration in both a native Vulkan renderer (\texttt{MoerEngine}) and Unity 2022.3 URP~14 achieving up to \textbf{180~FPS} peak on a laptop RTX~5060 via albedo demodulation/half-res re-modulation, depth-validated reprojection, and half-resolution temporal accumulation---alongside an empirical audit of TensorRT Delta oscillation and cross-domain exposure failure modes.
+\end{enumerate}
+
+% =========================================================================
+\section{Related Work}
+\label{sec:related}
+
+\paragraph{Neural Global Illumination \& Radiosity.}
+Neural Radiosity~\cite{hadadan2021neural} solves the rendering equation in a scene-specific self-supervised network, while Real-Time Neural Radiance Caching (NRC)~\cite{muller2021realtime} adapts an online MLP cache per path-traced frame. Both excel on dynamic geometry but are either scene-baked or coupled to hardware ray-traced path queries. HiT-NeuralGI instead operates as a zero-shot screen-space G-buffer shader trained purely offline on unbiased path tracing, requiring no per-scene optimization or ray queries at runtime.
+
+\paragraph{Diffusion Renderers.}
+Recent generative frameworks such as RGB$\leftrightarrow$X~\cite{zeng2024rgbx} and DiffusionRenderer~\cite{liang2025diffusionrenderer} unify intrinsic decomposition and forward relighting via multi-step diffusion. While effective for offline relighting and video editing, latent VAEs soften sharp micro-geometry and multi-step U-Net/DiT sampling precludes real-time frame budgets. Our single-pass deterministic formulation predicts log-space indirect radiance directly and composites at full native resolution.
+
+\paragraph{Dynamic Token Compression in Transformers.}
+HiT~\cite{hit2026} demonstrates hierarchical token grouping on images via average-linkage clustering, while ToMe~\cite{bolya2023tome} merges bipartite token pairs in Vision Transformers without training. Because serial linkage clustering incurs GPU warp divergence and dynamic sequence lengths break static TensorRT/ONNX graphs, we adopt GPU-parallel checkerboard bipartite merging and static-capacity Top-$k_s$ Slot Routing stabilized by auxiliary load-balancing loss~\cite{fedus2022switch}.
+
+\paragraph{Real-Time Filtering \& Joint Bilateral Upsampling.}
+SVGF~\cite{schied2017svgf} and Salvi's variance-guided temporal clamping~\cite{salvi2016temporal} stabilize sparse Monte Carlo samples across frames using normal/depth edge stopping and neighborhood color clamping. We combine Kopf et al.'s Joint Bilateral Upsampling~\cite{kopf2007jbu} with a lightweight half-resolution temporal resolve pass in Unity URP to decouple $256\times 144$ neural inference frequency from 120--180~FPS camera responsiveness.
+
+% =========================================================================
+\section{Method: HiT-NeuralGI v1 and v2}
+\label{sec:method}
+
+\subsection{Physical Tensor Contract and HDR Normalization}
+\label{sec:io}
+
+Given foreground mask $M \in \{0, 1\}$, HiT-NeuralGI operates in a camera-space right-handed coordinate frame ($+X$ right, $+Y$ up, $-Z$ view forward) in NCHW layout. The v1 MVP consumes $C_{\text{in}}=10$ channels ($256\times 256$ default, patch size $p=8 \Rightarrow N=1024$ tokens):
+\begin{itemize}
+  \item \textbf{Albedo $\mathbf{a}' \in [-1, 1]^3$ (ch 0--2):} Cycles diffuse color mapped via $a' = 2\operatorname{clip}(a, 0, 1) - 1$ (background sentinel $-1.0$).
+  \item \textbf{Camera-Space Normal $\mathbf{n}_{\text{cs}} \in [-1, 1]^3$ (ch 3--5):} Unit surface shading normal (background $(0,0,0)$).
+  \item \textbf{Scale-Invariant Disparity $d' \in [-1, 1]$ (ch 6):} From linear optical depth $z>0$, raw disparity $d = (z + 10^{-3})^{-1}$ is normalized per frame using foreground $p_1$ ($q_{\text{lo}}$) and $p_{99}$ ($q_{\text{hi}}$) quantiles:
+  \begin{equation}
+    d' = \operatorname{clip}\!\left(\frac{2(d - q_{\text{lo}})}{q_{\text{hi}} - q_{\text{lo}} + 10^{-6}} - 1,\,-1,\,1\right).
+  \end{equation}
+  \item \textbf{HDR Direct Lighting $y_{\text{dir}}$ (ch 7--9):} Linear direct radiance $L_{\text{dir}} = \text{DiffDir}\odot\text{DiffCol} + \text{GlossDir}\odot\text{GlossCol} + \text{TransDir}\odot\text{TransCol} + \text{Emission}$ compressed in log space using a per-frame foreground clipped-mean auto-exposure factor $k$:
+  \begin{gather}
+    L_{\text{ref}} = \operatorname{mean}\!\big(\operatorname{clip}(\operatorname{Lum}_{\text{fg}}, 0, p_{99}(\operatorname{Lum}_{\text{fg}}))\big), \\
+    k = \operatorname{clip}\!\left(\frac{0.18}{L_{\text{ref}} + 10^{-3}},\,0.1,\,10.0\right), \\
+    y = \frac{\ln(1 + k \cdot \max(x, 0))}{S_{\text{hdr}}}, \quad
+    \hat{x} = \frac{\operatorname{expm1}(\operatorname{clamp}(S_{\text{hdr}}\cdot \hat{y}, 0, 11.0))}{k},
+    \label{eq:loghdr}
+  \end{gather}
+  where $S_{\text{hdr}} = 4.0$, $\operatorname{Lum}$ uses Rec.709 weights $[0.2126, 0.7152, 0.0722]$, and inverse recovery $\hat{x}$ executes strictly in FP32 to guarantee $\operatorname{expm1}(11) < 65504$. Using clipped mean instead of median prevents collapse when $>50\%$ of pixels lie in shadow.
+\end{itemize}
+
+In \textbf{v2} ($C_{\text{in}}=14$), we append \textbf{Roughness} $r' \in [0, 1]$ (ch 10) and \textbf{Environment Irradiance Hint} $y_{\text{env}} \in \mathbb{R}^3_{\ge 0}$ (ch 11--13, compressed by the same $k$ in Eq.~\eqref{eq:loghdr}) evaluated from world environment / L2 spherical harmonics, eliminating cross-domain open-sky exposure ambiguity observed in v1 \emph{Sponza} audits. Targets switch from diffuse bounce $L_{\text{ind,diff}} = \text{DiffInd}\odot\text{DiffCol}$ (v1) to full indirect radiance $L_{\text{ind,full}} = L_{\text{ind,diff}} + \text{GlossInd}\odot\text{GlossCol} + \text{TransInd}\odot\text{TransCol}$ (v2). Final linear HDR beauty compositing sums $F_{\text{full}} = L_{\text{dir,full}} + M\odot\operatorname{JBU}(\hat{I}_{\text{low}}, \mathbf{n}_{\text{full}}, z_{\text{full}}) + L_{\text{env,full}}$ before ACES Filmic~\cite{narkowicz2015aces} + sRGB tone mapping.
+
+During training, we enforce four physical invariances: horizontal flips simultaneously negate $n_x$, RGB channel permutations jointly permute albedo/direct/indirect channels, and joint scale/tint jitter multiplies linear $L_{\text{dir}}$ and $L_{\text{ind}}$ identically before Eq.~\eqref{eq:loghdr}, strictly preserving albedo energy conservation.
+
+\subsection{Hourglass Backbone and Learned Radiosity Routers}
+\label{sec:routers}
+
+As illustrated in Figure~\ref{fig:arch}, \texttt{HiT-Small} (${\sim}30.1\text{M}$ params) comprises four stages:
+\begin{enumerate}
+  \item \textbf{ShallowPatchEncoder:} A $p\times p$ convolution embeds inputs into $D_s=256$ tokens with 2D sin-cos positional embeddings and normalized patch centers $(u_n, v_n) \in [-1, 1]^2$, followed by 3 Pre-Norm local window attention blocks ($w=8$, 4 heads) with $3\times3$ depthwise-conv FFN, yielding $X_0 \in \mathbb{R}^{B\times N\times 256}$.
+  \item \textbf{Parallel Radiosity Router:} Projects $H_0 = \operatorname{Linear}_{256\to 512}(X_0)$ and maps $N=1024$ tokens into $M_{\text{eff}} \approx 408$ compact group tokens $G = \hat{A}_{\text{agg}} H_0 \in \mathbb{R}^{B\times M_{\text{cap}}\times 512}$ alongside an unnormalized column-stochastic assignment matrix $A \in \mathbb{R}^{B\times M_{\text{cap}}\times N}$ ($\sum_k A_{k,n}=1$) and patch centroid/log-area embeddings $\operatorname{MLP}([u_k, v_k, \log(\text{area}_k)])$.
+  \item \textbf{BottleneckTransformer:} 8 Pre-Norm Global Self-Attention blocks ($D_b=512$, 8 heads, $4\times$ GELU FFN) with \textbf{QK-Norm} (RMSNorm/LayerNorm on $Q, K$) to stabilize BF16/FP16 attention logits across deep bounce passes.
+  \item \textbf{SoftUngroupDecoder \& HighFreqDetailExpert:} Ungroups bottleneck tokens via $U = A^\top G_{\text{out}}$, blends a projected skip connection $Y_0 = \operatorname{LN}(\operatorname{Linear}(U) + \gamma_{\text{skip}}\odot\operatorname{Linear}(X_0))$ ($\gamma_{\text{skip}}$ init $0.1$), refines with 2 local $w=8$ blocks ($D_s=256$), unpatchifies via \texttt{PixelShuffle}, and adds a residual pixel-space \texttt{HighFreqDetailExpert} CNN conditioned on fine G-buffer boundaries prior to $\operatorname{Softplus}(\beta=5.0)$.
+\end{enumerate}
+
+\paragraph{BipartiteSoftRouter vs.\ Decoupled Balanced SlotRouter.}
+We investigate two GPU-parallel static-graph alternatives to serial linkage clustering~\cite{hit2026}:
+\begin{itemize}
+  \item \textbf{BipartiteSoftRouter (\texttt{Exp-2/3}):} Splits the 2D grid in checkerboard order into $\mathcal{A}, \mathcal{B}$ at two levels ($N \to 0.5N$ deterministic, then Straight-Through thresholded cosine affinity $g_i = \sigma((s_i - \theta_2)/\gamma)$ compressing $0.5N \to [0.25N, 0.5N]$), regularized by a batch-level ratio penalty $\mathcal{L}_{\text{ratio}} = (\frac{1}{B}\sum_b \bar{\rho}_b - 0.40)^2$ and packed into static capacity $M_{\text{cap}} = 0.5N$ with boolean SDPA masking.
+  \item \textbf{Decoupled Balanced SlotRouter (\texttt{Exp-5c-bal}, Primary):} Maintains $K = \lfloor 0.40 N \rfloor_8 = 408$ tensor-core-aligned slot seeds initialized by spatial pooling plus learnable biases. Crucially, to isolate router gradients from bottleneck optimization (\texttt{Exp-5} vs.\ \texttt{Exp-5c}), routing keys are extracted by an independent convolutional \texttt{router\_stem} reading all input channels. Each token softly assigns only to its \textbf{Top-$k_s$ ($k_s=2$)} slots ($\sum_{k\in\text{Top-2}} A_{k,n} = 1$), guaranteeing 100\% dense static Tensor Core shapes ($38.68$ GFLOPs total) with zero padding or masking overhead. To prevent slot collapse (Section~\ref{sec:diag}), we apply a Switch-style load-balancing + dense entropy loss $\mathcal{L}_{\text{balance}}$ ($w_{\text{bal}}=0.05$). Token assignment heatmaps $\arg\max_k A_{k,n}$ directly visualize learned radiosity patches without segmentation labels.
+\end{itemize}
+
+\subsection{Composite Physical \& Perceptual Objectives}
+\label{sec:loss}
+
+Static single-frame training minimizes a four-term composite objective inside foreground mask $\Omega_{\text{fg}}$:
+\begin{equation}
+  \mathcal{L}_{\text{total}} = \lambda_{\text{charb}}\mathcal{L}_{\text{charb}} + \lambda_{\text{perc}}\mathcal{L}_{\text{perc}} + \lambda_{\text{grad}}\mathcal{L}_{\text{grad}} + \lambda_{\text{reg}}\mathcal{L}_{\text{reg}},
+\end{equation}
+with confirmed weights $(\lambda_{\text{charb}}, \lambda_{\text{perc}}, \lambda_{\text{grad}}) = (1.0, 0.2, 0.1)$: (i) log-space Charbonnier ($\epsilon_c = 10^{-3}$) balancing dark AO against bright bounce; (ii) tonemapped $0.5\,\text{LPIPS}_{\text{Alex}} + 0.5(1 - \text{SSIM})$ computed after FP32 Eq.~\eqref{eq:loghdr} recovery, ACES Filmic, and sRGB OETF (linearly warmed up over $2{,}000$ steps); (iii) edge-aware first-order log-gradient consistency with edge weight $w_{\text{edge}} = 0.2 + 0.8\exp(-\|\mathbf{n}_p-\mathbf{n}_q\|^2/2\sigma_{gn}^2 - |d'_p-d'_q|/\sigma_{gd})$; and (iv) $\mathcal{L}_{\text{ratio}}$ ($\lambda=0.05$) for Bipartite or $\mathcal{L}_{\text{balance}}$ ($w_{\text{bal}}=0.05$) for SlotRouter.
+
+\subsection{HiT-NeuralGI v2: Deep-Skip Temporal Cache and 8 KB Soft Prompts}
+\label{sec:v2}
+
+To slash per-frame transformer depth and support real-time stylized rendering without retraining, \textbf{v2} adds two architectural mechanisms while remaining 100\% static-shape ONNX/TRT compliant:
+
+\paragraph{Deep-Skip Temporal Cache ($8\text{L} \to 2\text{L}$).}
+Adjacent frames in interactive rendering share $75\%$--$90\%$ of surface illumination. Every $T_{\text{kf}}$ frames (or on scene cuts), a \textbf{Keyframe} runs the full 8-layer bottleneck and writes GPU-resident cache state $(\mathbf{U}_{\text{grid}}, \hat{y}_{\text{prev}}, \mathbf{n}_{\text{prev}}, d'_{\text{prev}}, y_{\text{dir,prev}}, \mathbf{S}_{\text{keys}}, \text{age})$. On intermediate \textbf{Delta} frames, backward screen-space motion vectors \texttt{motion\_uv} warp pixel-level history and the bottleneck grid via 2 fused \texttt{grid\_sample} kernels, while a zero-param physics dirty detector flags disocclusions (OOB warp, normal/disparity/direct-light jumps, and forced refresh after $\text{age} \ge 3$ frames). Slot keys selectively refresh only $K_{\text{upd}} = \lfloor 0.314 \cdot 408 \rfloor = 128$ top-dirty slots, enabling \texttt{SparseDeltaBottleneck} to skip layers $0..5$ and execute \textbf{only the final 2 bottleneck layers ($6..7$)} plus a lightweight temporal blend gate ($\mathcal{L}_{\text{temp}}$ warp-L1 supervised on $L=4$ clips).
+
+\paragraph{Zero-Leak 8.2 KB Soft Prompt Stylization.}
+An external style tensor $\mathbf{P} \in \mathbb{R}^{1 \times 8 \times 512}$ ($4{,}096$ floats, $8{,}280$--$8{,}288$ bytes in FP16 Safetensors) drives dual injection through \texttt{SoftPromptStyleAdapter} ($\approx 803\text{k}$ params): a low-rank projector ($\text{rank}=64$) generates prefix Key/Value tokens per active bottleneck layer (sliced cleanly from \texttt{start\_layer=6} on Delta frames), and a pooled MLP drives Zero-Init FiLM~\cite{perez2018film} affine modulation in the decoder. Crucially, to guarantee exact PBR identity when $\mathbf{P} = \mathbf{0}$, both branches are gated by $\alpha = \tanh(20\|\mathbf{P}\|_2)$: prefix attention adds bias $\ln(\alpha) \approx -9.21$ (suppressing softmax weight to $<2\times10^{-6}$) and FiLM outputs multiply by $\alpha \to 0$. Training Phase~3a learns the adapter + 4 style packs in $1{,}200$ steps with the $31.16\text{M}$ physics/temporal backbone frozen; Phase~3b adapts a completely unseen style (\emph{Emerald Forest}) in 300 steps by optimizing \textbf{only the $4{,}096$ prompt floats}.
+
+% =========================================================================
+\section{Dual Real-Time Engine Deployment}
+\label{sec:deploy}
+
+While many neural rendering papers stop at PyTorch timings, deploying temporal neural GI inside real-time rasterizers exposes hardware precision hazards, async frame-lag tearing, and resolution bottlenecks. We deployed \textbf{HiT-NeuralGI} into two distinct engines on a laptop \textbf{NVIDIA RTX~5060} using TensorRT~10.13.3.9.
+
+\subsection{Static FP16 ONNX and TensorRT 10.13 Precision Calibration}
+We export four static-shape opset-17 FP16 ONNX graphs (\texttt{eval/export\_v2\_onnx.py}), optionally baking a style pack directly into static weights so runtime stylization adds zero dynamic tensors. When compiling \texttt{hit\_v2\_delta\_144x256\_fp16.onnx} to a TensorRT \texttt{.plan} on RTX~5060 Laptop, pure \texttt{FP16} optimization caused tensor \texttt{next\_u\_grid} ($512\times 18\times 32$) to overflow to all-\texttt{NaN} due to TensorRT fusing FP16 reductions inside LayerNorm/normalization layers. Enabling \texttt{BuilderFlag.BF16} with \texttt{PREFER\_PRECISION\_CONSTRAINTS} and explicitly pinning sensitive \texttt{Reduce}/\texttt{LayerNorm}/\texttt{Pow}/\texttt{Sqrt}/\texttt{Div} layers to \texttt{FP32} ($138$ layers for PBR Delta, $148$ for baked Cyber Neon) while keeping FP16 external tensor I/O eliminated all \texttt{NaN}s across chained rollouts.
+
+\subsection{Unity 2022.3 URP 14 Two-Pass Integration (180 FPS Peak)}
+Integrating $256\times 144$ neural GI cleanly into Unity URP~14.0.12 (\texttt{PC\_High\_Renderer} Forward+ and \texttt{PC\_Low\_Renderer} Deferred) required solving three real-time rendering problems discovered during live playtesting:
+\begin{enumerate}
+  \item \textbf{Single-Camera Strict Isolation \& Overlapped Worker:} Sample scenes frequently run auxiliary diegetic screen cameras and editor \texttt{SceneView} passes; sharing one TRT context across cameras causes alternate-frame strobing. Restricting execution strictly to the Base \texttt{Camera.main} in Play mode and adding a 1-slot overlapped pending buffer over \texttt{AsyncGPUReadback} feeds TRT without stalling the Unity render thread.
+  \item \textbf{TRT Delta Long-Horizon Oscillation vs.\ Keyframe Stability:} Profiling \texttt{hit\_v2\_delta\_144x256\_fp16.plan} on an identical static 16-channel input over 12 consecutive calls revealed severe recurrent drift under low-precision TRT execution (mean output oscillating $-19\%$ to $+69\%$ across steps: $0.2428 \to 0.1974 \to 0.2927 \to 0.3329 \to 0.2436$ at $7.2$--$10.7\text{ ms}$), whereas \texttt{hit\_v2\_keyframe\_144x256\_fp16.plan} (8L Keyframe) was bit-exact deterministic ($0.24359$ every step) at comparable latency ($8.2$--$9.9\text{ ms}$ on RTX~5060 Laptop). We therefore default PBR URP inference to deterministic 8L Keyframes and apply continuous log-space EMA smoothing to exposure $k$ and depth quantiles across all frames (plus 4-tap $\pm 0.25$-texel box prefiltering on color, albedo, and smoothness inputs).
+  \item \textbf{2-Pass Albedo Demodulation + Depth-Validated Reprojection + Half-Res TAA:} Running async TRT ($9\text{ ms}$) underneath a $180\text{ FPS}$ ($5.5\text{ ms}$) Unity loop causes $1.5$--$2$ frames of viewpoint disparity and foreground-to-background tearing, while direct $256\times 144$ radiance blurs sharp PBR surface textures. We resolve all three in a 2-pass URP shader (\texttt{NeuralGICompositeJBU.shader}):
+  \begin{itemize}
+    \item \emph{Albedo Demodulation:} C++ (\texttt{HiTNeuralGIPlugin\_v3.dll}) packs the source frame's linear eye depth into alpha (\texttt{.a}) and demodulates predicted radiance by clipped input albedo ($\max(a_c, 0.08)$) to yield smooth irradiance.
+    \item \emph{Pass 0 (Half-Res Depth-Validated JBU + 1-Frame TAA):} Projects current world position back to the async GI source camera $(\text{VP}_{\text{src}}, V_{\text{src}})$, weighting $5\times 5$ JBU taps by both current normal/depth bilateral kernels and a source-depth consistency kernel comparing \texttt{tap.a} against expected source depth ($\sigma = 0.10$) to reject disoccluded tears. Simultaneously, inner $3\times 3$ taps compute weighted mean/variance $(\mu, \sigma)$ for Salvi-style $1.5\sigma$ variance clipping~\cite{salvi2016temporal} on a half-resolution \texttt{R16G16B16A16\_SFloat} history buffer ($\alpha = 0.14$, $8\%$ 1-frame depth rejection).
+    \item \emph{Pass 1 (Full-Res Bilateral Upsample + Half-Res Albedo + URP SSAO):} A 4-tap depth-aware bilateral upsample ($\sigma=0.06$) maps resolved half-res irradiance to full resolution, re-multiplies current-frame Half-Res \texttt{UniversalGBuffer} albedo (zero texture lag), modulates by full-resolution URP \texttt{\_ScreenSpaceOcclusionTexture}, and offers both async reprojected ($180\text{ FPS}$ peak) and synchronous zero-lag modes alongside interactive \texttt{Split Wipe} and \texttt{F9} HUD mouse-unlock controls.
+  \end{itemize}
+\end{enumerate}
+
+\subsection{MoerEngine Vulkan Raster RenderGraph Integration}
+To validate engine portability beyond Unity, we also integrated HiT-NeuralGI into Nanjing University's Vulkan \texttt{MoerEngine} Raster RenderGraph (\texttt{ShaderParameters.h}, \texttt{NeuralGIPrepare.comp.hlsl}, \texttt{NeuralGIPass.h}, \texttt{NeuralGIComposite.hlsl}), separating direct lighting from probe GI in \texttt{RasterLightingPass.frag.hlsl} and switching from Python shared memory to native TensorRT~10.13 C++ inference.
+
+% =========================================================================
+\section{Experiments and Benchmarks}
+\label{sec:exp}
+
+\subsection{Datasets, Compute Setup, and Float-Domain QC}
+\label{sec:data}
+
+All primary datasets were path-traced in headless Blender~5.2.2~LTS Cycles (OptiX GPU, 128--256~SPP, Intel OIDN compositor denoising~\cite{blender2026cycles}) over CC0 / CC-BY scenes (Blender official demos: \emph{Classroom}, \emph{Pabellon Barcelona}, \emph{Flat Archiviz}, \emph{Monster}; Benedikt Bitterli's open research scenes~\cite{bitterli2016resources}; and Khronos PBR \emph{Sponza}). Frames were packed into float16 Safetensors shards strictly gated by automated float-domain quality checks (composite identity error, unit normal norm on $M>0$, zero NaN/Inf, float noise floor, coverage bounds).
+\begin{itemize}
+  \item \textbf{v1 Multi-Scene Benchmark (\texttt{v2} shards):} $6{,}063$ QC-passed $256^2$ frames across 11 indoor training scenes; held-out unseen test \emph{Sponza} ($400$f@$256^2$ + $100$f@$512^2$), well-exposed re-lit validation \emph{Breakfast Bright} ($400$f@$256^2$ + $50$f@$512^2$, $\bar{k}=4.727$), dark \emph{Breakfast} ($400$f@$256^2$), and stylized OOD \emph{Monster} ($400$f@$256^2$).
+  \item \textbf{v2 Hybrid Benchmark (\texttt{v3} shards):} $5{,}200$ rendered frames across 14 scenes (adding exterior \emph{Lone Monk}), yielding $4{,}513$ single + $662$ $L=4$ clips for training, $300$ + $40$ clips for \emph{Breakfast Bright}, and $300$ + $40$ clips for \emph{Sponza} ($128$ SPP + OIDN).
+  \item \textbf{Modern Unseen PBR Sequences:} Full Intel PBR \emph{New Sponza} (Curtains + Ivy + Cypress + Animated Knight) and \emph{Jungle Ruins 1.0.1b} (12 foliage libraries, 8K textures) rendered at $512^2$ ($120$ frames each @ $128$ SPP) and kept strictly unseen during all training.
+\end{itemize}
+Training and ONNX/PyTorch benchmarks ran on a cloud 32\,GB Blackwell \texttt{sm\_120} GPU (PyTorch~2.10.0+cu130, BF16 AMP w/ FP32 losses; v2 trained on RTX~5090 32\,GB for 50k Phase-1 steps at batch 32 + 15k Phase-2 temporal steps at batch $8\times 2$), while real-time TensorRT, \texttt{MoerEngine}, and Unity URP tests ran locally on an NVIDIA RTX~5060 Laptop GPU.
+
+\subsection{Stage-3 6-Way Architecture Ablation (v1, 11 Scenes)}
+\label{sec:ablation}
+
+\begin{table}[t]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{3pt}
+  \caption{\textbf{Stage-3 6-Way Multi-Scene Quality (v1, 11 Train Scenes / $6{,}063$f, 30k Steps).} Last@30k metrics (\texttt{PSNR}$\uparrow$ / \texttt{LPIPS}$\downarrow$ / \texttt{SSIM}$\uparrow$) over $400$ held-out frames per split.}
+  \label{tab:stage3_qual}
+  \begin{tabular}{@{}lcccc@{}}
+    \toprule
+    \textbf{Variant} & \textbf{Unseen \emph{Sponza}} & \textbf{\emph{Bright Val}} & \textbf{\emph{Dark Val}} & \textbf{OOD \emph{Monster}} \\
+    \midrule
+    \texttt{exp5c\_bal} & 18.31 / .179 / .732 & \textbf{25.55 / .0411 / .931} & \textbf{37.45 / .0136 / .968} & 20.28 / .0908 / .914 \\
+    \texttt{exp5b\_no\_geom} & \textbf{18.45 / .177 / .741} & 24.28 / .0564 / .926 & 37.21 / .0179 / .961 & \textbf{21.96 / .0706 / .929} \\
+    \texttt{exp1\_vit} (100\%) & 17.76 / .187 / .719 & 24.83 / .0495 / .929 & 36.04 / .0227 / .951 & 18.84 / .1108 / .899 \\
+    \texttt{exp6\_unet} (CNN) & 17.23 / .202 / .694 & 25.37 / .0505 / .930 & 37.41 / .0203 / .949 & 20.64 / .0744 / .915 \\
+    \texttt{exp3\_bipartite} & 15.70 / .219 / .672 & 24.59 / .0491 / .924 & 35.94 / .0178 / .956 & 18.46 / .0985 / .895 \\
+    \texttt{exp2\_bipartite} & 15.10 / .232 / .663 & 23.58 / .0523 / .931 & 35.93 / .0167 / .955 & 15.68 / .1290 / .855 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{table}[t]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{3.5pt}
+  \caption{\textbf{Stage-3 Model Efficiency ($B=1$, \texttt{torch.compile} BF16 on Blackwell \texttt{sm\_120}).} Decoupled balanced \texttt{SlotRouter} (\texttt{exp5c\_bal}) cuts GFLOPs by $2.15\times$ vs.\ Uniform ViT and $2.75\times$ vs.\ ConvNeXt U-Net while preserving $236.0\text{ FPS}$ at $256^2$ and $145.9\text{ FPS}$ at $512^2$ w/ JBU.}
+  \label{tab:stage3_eff}
+  \begin{tabular}{@{}lccccc@{}}
+    \toprule
+    \textbf{Variant} & \textbf{Tokens} & \textbf{Params / GF} & \textbf{$256^2$ (ms / FPS)} & \textbf{$512^2$ JBU (ms)} & \textbf{VRAM (MiB)} \\
+    \midrule
+    \texttt{exp5c\_bal} & $39.8\%$ & 30.18M / \textbf{38.68} & \textbf{4.24 / 236.0} & 6.85 (145.9 FPS) & 194.4 \\
+    \texttt{exp5b\_no\_geom} & $39.8\%$ & 30.06M / \textbf{38.44} & 5.91 / 169.1 & 6.63 & 194.0 \\
+    \texttt{exp1\_vit} & $100\%$ & 29.88M / 83.16 & 3.68 / 271.5 & 6.25 (160.1 FPS) & 186.0 \\
+    \texttt{exp6\_unet} & CNN & 29.34M / 106.43 & \textbf{3.47 / 288.1} & 6.06 (165.2 FPS) & 238.7 \\
+    \texttt{exp3\_bipartite} & $40\%$ & 30.02M / 46.35 & 4.40 / 227.4 & --- & 210.8 \\
+    \texttt{exp2\_bipartite} & $40\%$ & 29.97M / 46.24 & 4.31 / 231.9 & --- & 210.6 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Tables~\ref{tab:stage3_qual}--\ref{tab:stage3_eff} and Figure~\ref{fig:pareto} present the controlled 30k-step comparison across six matched ${\sim}30\text{M}$ architectures:
+\begin{itemize}
+  \item \textbf{Efficiency--Generalization Pareto Frontier:} \texttt{exp1\_vit} peaks early ($18.55\text{ dB}$ on \emph{Sponza}) and overfits by $-0.79\text{ dB}$ ($17.76\text{ dB}$ at 30k), while ConvNeXt U-Net~\cite{liu2022convnet} (\texttt{exp6\_unet}, $106.43$ GFLOPs) suffers $+23\%$ higher VRAM ($238.7\text{ MiB}$) and $-1.08\text{ dB}$ worse \emph{Sponza} PSNR ($17.23\text{ dB}$, LPIPS $0.2016$). By contrast, $39.8\%$-budget \texttt{exp5c\_bal} ($38.68$ GFLOPs) exhibits near-zero overfitting ($18.34 \to 18.31\text{ dB}$), achieves the best \emph{Breakfast Bright} PSNR/LPIPS ($25.70 \to 25.55\text{ dB} / 0.0411$), and surpasses Bipartite routers (\texttt{exp2/exp3}) by $+2.6$--$+3.2\text{ dB}$ on \emph{Sponza}.
+  \item \textbf{$4\times$ JBU Edge Preservation:} On $128^2 \to 512^2$ upsampling over \emph{Breakfast Bright} ($50$ frames), $5\times 5$ Normal/Depth JBU improves every architecture over $4\times$ bilinear interpolation: \texttt{exp5c\_bal} improves from $24.37 \to 24.43\text{ dB}$ overall PSNR, $20.42 \to 20.51\text{ dB}$ high-gradient edge PSNR, and $0.0902 \to \mathbf{0.0855}$ AlexNet LPIPS.
+\end{itemize}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figures/hero2_pareto.png}
+  \caption{\textbf{Efficiency--Quality Pareto Frontier (Stage-3 v1, 30k steps).} \texttt{SlotRouter} variants achieve superior unseen \emph{Sponza} PSNR and \emph{Breakfast Bright} LPIPS at ${\sim}38.5\text{ GFLOPs}$ compared to $100\%$ ViT ($83.16\text{ GF}$) and ConvNeXt U-Net ($106.43\text{ GF}$).}
+  \label{fig:pareto}
+\end{figure}
+
+\subsection{Slot Collapse Diagnosis and Edge Density Allocation}
+\label{sec:diag}
+
+\begin{table}[t]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{5pt}
+  \caption{\textbf{Slot Collapse Diagnosis (10-Frame Single-Room Probe vs.\ 11-Scene 30k).} Unregularized \texttt{Exp-5b} collapses to $1.3/408$ active slots on single-room data (delegating structure to \texttt{HighFreqDetailExpert}), whereas decoupled \texttt{exp5c\_bal} preserves $57.1$--$95.7$ slots and concentrates $1.93\times$--$2.02\times$ token density on geometric edges.}
+  \label{tab:slot_diag}
+  \begin{tabular}{@{}llccc@{}}
+    \toprule
+    \textbf{Eval Regime} & \textbf{Configuration} & \textbf{PSNR / HDR} & \textbf{Active Slots} & \textbf{Entropy $H$} \\
+    \midrule
+    \multirow{4}{*}{Mini-S3 (10f)} & \texttt{Exp-5} (Shared Geom) & 25.97 / 14.28 & 21.5 / 408 & 0.302 \\
+     & \texttt{Exp-5c} (Decoupled Geom) & 26.68 / 13.94 & 3.9 / 408 & 0.218 \\
+     & \texttt{Exp-5b} (No-Geom, 3k) & 29.35 / 19.65 & 1.3 / 408 & 0.077 \\
+     & \texttt{Exp-5b-bal} ($L_{\text{balance}}$) & 24.37 / 11.33 & 119.4 / 408 & 0.699 \\
+    \midrule
+    \multirow{3}{*}{11-Scene 30k} & \texttt{exp2} (Bipartite+Geom) & 15.10 (\emph{Sponza}) & 432.4 / 512 & 0.958 \\
+     & \texttt{exp5b\_slot\_no\_geom} & 18.45 (\emph{Sponza}) & 16.9 / 408 & 0.425 \\
+     & \texttt{exp5c\_bal} (\textbf{Primary}) & 18.31 / 25.55 & \textbf{57.1 / 95.7} & \textbf{0.595 / 0.659} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Table~\ref{tab:slot_diag} highlights a subtle pitfall in adaptive token routers: on a narrow 40-frame single-room diagnostic, unregularized \texttt{Exp-5b} reached $29.35\text{ dB}$ PSNR only by collapsing to $1.3/408$ active slots ($H=0.077$), turning the bottleneck into a scalar ambient bias while relying entirely on \texttt{HighFreqDetailExpert}. On 11-scene multi-scene training, \texttt{exp5b} still uses only $11.7$--$16.9/408$ slots, whereas \texttt{exp5c\_bal} sustains $57.1$--$95.7$ active slots ($H=0.595$--$0.659$) and allocates \textbf{$1.93\times$} token density to high-gradient boundaries on \emph{Breakfast Bright} ($0.1850$ vs.\ $0.0957$ overall) and \textbf{$2.02\times$} on \emph{Breakfast Dark}. Figures~\ref{fig:v1_grids} and~\ref{fig:dynlight} visualize learned radiosity patches and temporally smooth 24-frame sun-sweep predictions.
+
+\begin{figure}[t]
+  \centering
+  \begin{subfigure}[b]{0.48\textwidth}
+    \includegraphics[width=\textwidth]{figures/breakfast_bright_exp5c_bal_6panel.png}
+    \caption{Val \emph{Breakfast Bright}: clean color bleeding and AO.}
+  \end{subfigure}%
+  \hfill
+  \begin{subfigure}[b]{0.48\textwidth}
+    \includegraphics[width=\textwidth]{figures/sponza_exp5c_bal_6panel.png}
+    \caption{Blind \emph{Sponza}: cross-domain exposure swing.}
+  \end{subfigure}
+  \caption{\textbf{Stage-3 v1 6-Panel Visual Inspection (\texttt{exp5c\_bal}, 30k steps).} Columns: Direct, GT Indirect, Pred Indirect, GT Final, Pred Final, and adaptive Token Grouping Map.}
+  \label{fig:v1_grids}
+\end{figure}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[height=0.72\textheight,keepaspectratio]{figures/hero3_dynamic_light_strip.png}
+  \caption{\textbf{Dynamic Light Response (\emph{Classroom}, 24-frame $120^\circ$ sun sweep + sunset).} Under a fixed sequence exposure $K_{\text{ref}}=2.17$, predicted indirect bounce smoothly tracks the moving sunbeam without retraining.}
+  \label{fig:dynlight}
+\end{figure}
+
+\subsection{HiT-NeuralGI v2: Temporal Cache, Pure FP16 Parity, and ONNX Latency}
+\label{sec:exp_v2}
+
+\begin{table}[t]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{3.5pt}
+  \caption{\textbf{HiT-NeuralGI v2 Blind Evaluation (\texttt{v3} 14-ch \texttt{indirect\_full}, RTX~5090).} Comparing Phase-1 Base ($8\text{L}$), Phase-2 Keyframe ($8\text{L}$), and Deep-Skip Delta ($2\text{L}$) across BF16 and pure un-autocasted FP16 (all FP16 outputs $100\%$ finite).}
+  \label{tab:v2_eval}
+  \begin{tabular}{@{}llcccc@{}}
+    \toprule
+    \textbf{Split} & \textbf{Mode / Prec.} & \textbf{PSNR / HDR$\uparrow$} & \textbf{SSIM$\uparrow$ / LPIPS$\downarrow$} & \textbf{Warp-L1 / MAE} & \textbf{Slots / Dirty} \\
+    \midrule
+    \multirow{3}{*}{\shortstack[l]{\emph{Breakfast}\\($300$f single)}} & Base 8L (BF16) & \textbf{26.21 / 25.65} & \textbf{.9407 / .0364} & --- & 177.3 / 1.00 \\
+     & Temp 8L (BF16) & 25.84 / 25.54 & .9376 / .0425 & --- & 185.4 / 1.00 \\
+     & Temp 8L (FP16) & 25.80 / 25.44 & .9369 / .0423 & --- / .00081 & 196.1 / 1.00 \\
+    \midrule
+    \multirow{3}{*}{\shortstack[l]{\emph{Sponza}\\($300$f single)}} & Base 8L (BF16) & 17.73 / 22.42 & .7251 / .1864 & --- & 213.8 / 1.00 \\
+     & Temp 8L (BF16) & \textbf{18.45 / 22.92} & .7254 / \textbf{.1818} & --- & 221.6 / 1.00 \\
+     & Temp 8L (FP16) & 18.44 / 22.92 & \textbf{.7255} / .1821 & --- / .00067 & 229.5 / 1.00 \\
+    \midrule
+    \multirow{3}{*}{\shortstack[l]{\emph{Bright Clips}\\($40\times 4$)}} & Temp 8L (BF16) & 25.80 / 26.07 & \textbf{.9346 / .0437} & \textbf{.00177} / --- & 185.0 / 1.00 \\
+     & \textbf{2L Delta} (BF16) & \textbf{25.81 / 26.12} & .9315 / .0457 & .00266 / --- & 185.0 / \textbf{.122} \\
+     & \textbf{2L Delta} (FP16) & 25.66 / 25.98 & .9307 / .0458 & .00265 / .00080 & 195.4 / \textbf{.122} \\
+    \midrule
+    \multirow{3}{*}{\shortstack[l]{\emph{Sponza Clips}\\($40\times 4$)}} & Temp 8L (BF16) & \textbf{18.36 / 22.70} & \textbf{.7268 / .1823} & .00279 / --- & 221.1 / 1.00 \\
+     & \textbf{2L Delta} (BF16) & 18.19 / 22.59 & .7257 / .1833 & .00276 / --- & 218.8 / \textbf{.227} \\
+     & \textbf{2L Delta} (FP16) & 18.21 / 22.62 & \textbf{.7268} / .1834 & \textbf{.00275} / .00058 & 227.3 / \textbf{.227} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{table}[t]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{4pt}
+  \caption{\textbf{Production Static FP16 ONNX Exports (\texttt{hit\_v2\_*\_fp16.onnx}, Opset 17, RTX~5090 \texttt{torch.compile}, $B=1$).} All four models pass \texttt{onnx.checker} with $100\%$ finite outputs; 2L Delta achieves $1.046\text{ ms}$ ($955.7\text{ FPS}$).}
+  \label{tab:v2_onnx}
+  \begin{tabular}{@{}llccc@{}}
+    \toprule
+    \textbf{ONNX Model} & \textbf{Mode / Res / Style} & \textbf{Size} & \textbf{Med / P95 ms (FPS)} & \textbf{VRAM} \\
+    \midrule
+    \texttt{v2\_kf\_144x256} & 8L KF / $144{\times}256$ / PBR & 58.89 MB & 1.245 / 1.261 (803) & 250.1 MiB \\
+    \texttt{v2\_delta\_144x256} & \textbf{2L Delta} / $144{\times}256$ / PBR & \textbf{22.73 MB} & \textbf{1.046 / 1.069 (956)} & \textbf{160.8 MiB} \\
+    \texttt{v2\_delta\_cyber} & 2L Delta / $144{\times}256$ / Baked & 23.46 MB & 1.081 / 1.110 (925) & 251.3 MiB \\
+    \texttt{v2\_delta\_256x256} & 2L Delta / $256{\times}256$ / PBR & 24.78 MB & 1.266 / 1.297 (790) & 182.4 MiB \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Tables~\ref{tab:v2_eval}--\ref{tab:v2_onnx} and Figure~\ref{fig:kf_delta} validate the v2 architecture. On 300-frame \emph{Breakfast Bright}, Phase-1 \texttt{v2\_base} improves PSNR over v1 \texttt{exp5c\_bal} ($25.55 \to \mathbf{26.21\text{ dB}}$, LPIPS $0.0411 \to \mathbf{0.0364}$) even while predicting the harder full-indirect target, and Phase-2 temporal fine-tuning lifts unseen \emph{Sponza} from $17.73 \to \mathbf{18.45\text{ dB}}$ (HDR-PSNR $22.92\text{ dB}$) while raising slot utilization to $185$--$229/408$. On $L=4$ camera clips, 2L Delta achieves near-lossless quality ($25.81$ vs.\ $25.80\text{ dB}$ on \emph{Breakfast Bright}; $18.21$ vs.\ $18.36\text{ dB}$ on \emph{Sponza} w/ lower Warp-L1 $0.00275$) while refreshing only $12.2\%$--$22.7\%$ of dirty tokens. Pure FP16 PyTorch execution matches BF16 within $\text{MAE} \le 0.000814$ with $100\%$ finite tensors.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[height=0.72\textheight,keepaspectratio]{figures/sponza_v2_temporal_kf_vs_delta.png}
+  \caption{\textbf{v2 Keyframe ($8\text{L}$) vs.\ Deep-Skip Delta ($2\text{L}$) on Unseen \emph{Sponza} Clips.} Across $4$-frame motion sequences, 2L Delta closely tracks full 8L inference while updating only ${\sim}22.7\%$ dirty tokens.}
+  \label{fig:kf_delta}
+\end{figure}
+
+\subsection{Zero-Leak 8.2 KB Soft Prompt Stylization}
+\label{sec:exp_style}
+
+\begin{table}[t]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{5pt}
+  \caption{\textbf{Zero-Leak Soft Prompt Stylization on Unseen \emph{Sponza}.} Stage~3a trains the adapter + 4 style packs ($8{,}280\text{ B}$ each); Stage~3b optimizes \emph{only} $4{,}096$ floats ($8{,}288\text{ B}$) for held-out \emph{Emerald Forest} with the entire backbone and adapter frozen.}
+  \label{tab:style}
+  \begin{tabular}{@{}lcccc@{}}
+    \toprule
+    \textbf{Style Pack} & \textbf{Size} & \textbf{KF PSNR / SSIM} & \textbf{Delta PSNR / SSIM} & \textbf{Warp-L1$\downarrow$} \\
+    \midrule
+    \texttt{pbr\_default} ($\mathbf{P}=\mathbf{0}$) & 0 B & 18.41 / 0.7308 & 18.13 / 0.7287 & 0.00271 \\
+    \texttt{warm\_ghibli} (3a) & 8,280 B & 18.12 / 0.7425 & 17.98 / 0.7308 & 0.00344 \\
+    \texttt{cyber\_neon} (3a) & 8,280 B & 17.86 / 0.7205 & 17.66 / 0.7105 & 0.00353 \\
+    \texttt{cold\_noir} (3a) & 8,280 B & 20.22 / 0.7747 & 19.97 / 0.7669 & 0.00174 \\
+    \texttt{cel\_amber} (3a) & 8,280 B & 21.41 / 0.8015 & 21.12 / 0.8026 & 0.00181 \\
+    \textbf{\texttt{emerald\_forest} (3b)} & \textbf{8,288 B} & \textbf{18.54 / 0.7389} & \textbf{18.01 / 0.7300} & 0.00290 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+As shown in Table~\ref{tab:style} and Figure~\ref{fig:styles}, \texttt{pbr\_default} matches unconditioned inference (\texttt{style\_prompt=None}) within $\text{MAE}=3.01\times10^{-5}$. On held-out \emph{Sponza}, optimizing only $4{,}096$ floats adapts the unseen \emph{Emerald Forest} look to $18.54\text{ dB}$ KF ($18.01\text{ dB}$ Delta).
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figures/sponza_5styles_grid.png}
+  \caption{\textbf{Zero-Leak Soft Prompt Stylization on Unseen \emph{Sponza}.} Switching $8.2\text{ KB}$ Safetensors packs shifts GI color temperature and artistic mood (incl.\ held-out \emph{Emerald Forest} trained via $4{,}096$ floats) with zero retraining of the 31.16M backbone.}
+  \label{fig:styles}
+\end{figure}
+
+\subsection{Modern Intel PBR Sequences and Dual-Engine Runtime}
+\label{sec:exp_engine}
+
+\begin{table}[t]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{4.5pt}
+  \caption{\textbf{Unseen Modern Intel PBR $512^2$ Evaluation ($120$f/scene, \texttt{exp5c\_bal}) and RTX~5060 Laptop Engine Benchmarks.} Real-time TensorRT~10.13 deployment runs in both \texttt{MoerEngine} (Vulkan) and Unity 2022.3 URP~14.}
+  \label{tab:engine}
+  \begin{tabular}{@{}p{1.52in}p{1.48in}p{1.80in}@{}}
+    \toprule
+    \textbf{Benchmark / Host} & \textbf{Setup} & \textbf{Measured Result} \\
+    \midrule
+    Intel \emph{New Sponza} ($512^2, 120$f) & $256^2 \to 512^2$ JBU & 18.25 dB / HDR 35.46 / SSIM 0.785 \\
+    Intel \emph{Jungle Ruins} ($512^2, 120$f) & $256^2 \to 512^2$ JBU & \textbf{27.53 dB / HDR 39.11 / SSIM 0.986} \\
+    \midrule
+    \texttt{MoerEngine} (Vulkan Debug+Val.) & $144\times 256$ FP32 TRT & ${\sim}6.1\text{ ms}$ TRT; 18.9 FPS (w/ LOD) \\
+    Unity TRT \texttt{v2} KF ($144\times 256$) & BF16/FP16 Plan, Standalone & $8.18$--$9.96\text{ ms}$ (\texttt{inv=0}, $0.24359$ exact) \\
+    Unity TRT \texttt{v2} + Demod ($144\times 256$) & \texttt{HiTNeuralGIPlugin\_v3} & $9.055\text{ ms}$ (\texttt{inv=0}, depth in \texttt{.a}) \\
+    Unity 2022.3 URP~14 (RTX~5060L) & 2-Pass Reproj + Half-Res TAA & \textbf{Up to 180 FPS} peak interactive \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Figure~\ref{fig:jungle} and Table~\ref{tab:engine} summarize blind testing on modern multi-material PBR sequences (120 frames at $512^2$, fixed exposure) and live engine execution on RTX~5060 Laptop. Even on densely foliated \emph{Jungle Ruins} with 8K textures completely unseen during training, \texttt{exp5c\_bal} reaches $27.53\text{ dB}$ PSNR ($39.11\text{ dB}$ HDR-PSNR, $0.986$ SSIM, $0.0458$ LPIPS). In Unity 2022.3 URP~14, our 2-pass pipeline hits up to $180\text{ FPS}$ peak interactively with $9.055\text{ ms}$ asynchronous TensorRT execution.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[height=0.72\textheight,keepaspectratio]{figures/jungle_ruins_full_keyframes.png}
+  \caption{\textbf{Unseen Modern PBR \emph{Jungle Ruins} ($512^2$, 128~SPP Cycles GT).} \texttt{exp5c\_bal} generalizes zero-shot to 8K PBR stonework and dense vegetation at $27.53\text{ dB}$ PSNR ($0.986$ SSIM).}
+  \label{fig:jungle}
+\end{figure}
+
+% =========================================================================
+\section{Limitations and Future Work}
+\label{sec:limits}
+
+Our experiments highlight three concrete limitations that frame the ongoing \textbf{Tsuki} roadmap:
+\begin{enumerate}
+  \item \textbf{TRT Delta Long-Horizon Drift:} While 2L Delta performs well over $4$-frame PyTorch rollouts (Table~\ref{tab:v2_eval}), running 12+ chained steps in TensorRT~10.13 BF16/FP16 on static frames accumulates drift ($-19\%$ to $+69\%$). Longer rollout unrolling ($L \ge 8$--$16$) during training, per-layer FP32 calibration on cache state residuals, or learnable anchor decay toward Keyframes is needed to stabilize indefinite Delta execution in TRT.
+  \item \textbf{Dynamic Objects \& Direct-Light Disocclusion Latency:} Screen-space camera reprojection accurately compensates rigid camera rotation/translation during async execution, whereas fast moving dynamic emitters or characters still incur $1$--$2$ frames of GI lag unless the zero-lag synchronous path is enabled. Tighter Vulkan-CUDA / D3D12-CUDA shared-heap zero-copy interop will eliminate CPU readback overhead ($2$--$4\text{ ms}$) for all-synchronous $90+$~FPS operation.
+  \item \textbf{Cross-Domain Benchmarks:} Quality-vetted \emph{OpenRooms}~\cite{li2021openrooms} cross-domain quantitative tables and systematic side-by-side comparisons against Unity native SSGI and hardware Ray-Traced GI remain ongoing deliverables for journal publication. Future \textbf{Tsuki} modules will expand toward specular indirect reflections, neural super-sampling, and open-source engine plugins.
+\end{enumerate}
+
+% =========================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+
+We presented \textbf{HiT-NeuralGI}, the first module of the \textbf{Tsuki} open-source real-time neural rendering suite. By aligning dynamic hierarchical token grouping with the low-frequency surface coherence of indirect radiosity, \texttt{HiT-Small} with a decoupled balanced \texttt{SlotRouter} cuts bottleneck compute to $38.68$ GFLOPs while outperforming $100\%$-token ViTs and ConvNeXt U-Nets on unseen scenes. Extended with a v2 Deep-Skip Temporal Cache ($1.046\text{ ms}$ FP16 ONNX on RTX~5090), zero-leak $8.2\text{ KB}$ Soft Prompt stylization, and a practical 2-pass albedo-demodulated URP temporal resolve pipeline running at up to 180~FPS on a laptop RTX~5060, Tsuki bridges academic neural radiosity models and production rasterization engines. All code, Unity/Vulkan integrations, and exported checkpoints are released at \url{https://github.com/muzirin/Tsuki}.
+
+\bibliographystyle{jcgt}
+\bibliography{references}
+
+\end{document}

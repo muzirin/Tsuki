@@ -1,0 +1,28 @@
+{
+  "scene_id": "living_room",
+  "split": "train",
+  "use_scene_cameras": true,
+  "anchors": [
+    {"loc": [4.4, 2.2, 1.05], "target": [1.0, 1.5, 1.00], "lens_mm": 22.0},
+    {"loc": [4.3, 0.6, 1.25], "target": [0.8, 2.0, 1.00], "lens_mm": 22.0},
+    {"loc": [0.6, 0.5, 1.20], "target": [3.5, 2.2, 1.00], "lens_mm": 22.0},
+    {"loc": [0.7, 2.9, 1.30], "target": [3.5, 1.2, 1.00], "lens_mm": 22.0},
+    {"loc": [2.8, 2.8, 1.35], "target": [1.2, 0.8, 0.95], "lens_mm": 24.0}
+  ],
+  "pos_jitter": [0.25, 0.25, 0.16],
+  "target_jitter": [0.6, 0.6, 0.25],
+  "rot_jitter": [0.08, 0.03, 0.25],
+  "lens_jitter_ratio": [0.88, 1.12],
+  "raycast_check": true,
+  "min_clearance_m": 0.30,
+  "min_forward_dist_m": 1.00,
+  "lights": {
+    "move_point_area": false,
+    "sun_rot_jitter_deg": [20.0, 8.0, 90.0],
+    "energy_scale": [0.6, 1.5],
+    "color_temp_jitter": true,
+    "sky_strength_scale": [0.6, 1.5],
+    "perturb_emissives": true,
+    "emissive_scale": [0.7, 1.5]
+  }
+}

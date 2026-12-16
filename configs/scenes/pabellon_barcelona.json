@@ -1,0 +1,24 @@
+{
+  "scene_id": "pabellon_barcelona",
+  "split": "train",
+  "use_scene_cameras": true,
+  "camera_whitelist": ["Camera", "Camera.001", "Camera.004", "Camera.006"],
+  "anchors": [
+    {"loc": [8.5, -1.8, 1.8], "target": [1.0, 1.0, 1.2], "lens_mm": 28.0},
+    {"loc": [-4.2, -2.5, 1.9], "target": [4.0, 0.5, 1.4], "lens_mm": 28.0}
+  ],
+  "pos_jitter": [0.7, 0.7, 0.22],
+  "target_jitter": [0.8, 0.8, 0.3],
+  "rot_jitter": [0.08, 0.02, 0.30],
+  "lens_jitter_ratio": [0.85, 1.15],
+  "raycast_check": true,
+  "min_clearance_m": 0.35,
+  "min_forward_dist_m": 1.0,
+  "lights": {
+    "move_point_area": false,
+    "sun_rot_jitter_deg": [25.0, 10.0, 140.0],
+    "energy_scale": [0.6, 1.5],
+    "color_temp_jitter": true,
+    "sky_strength_scale": [0.6, 1.4]
+  }
+}

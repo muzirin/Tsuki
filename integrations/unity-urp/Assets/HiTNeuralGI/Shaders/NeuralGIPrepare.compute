@@ -1,0 +1,181 @@
+#pragma kernel CSMain
+#pragma multi_compile _ _GBUFFER_NORMALS_OCT
+
+#include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+
+TEXTURE2D(_CameraNormalsTexture);
+SAMPLER(sampler_CameraNormalsTexture);
+
+TEXTURE2D(_HitColorTex);
+SAMPLER(sampler_HitColorTex);
+
+TEXTURE2D(_CameraDepthTexture);
+SAMPLER(sampler_CameraDepthTexture);
+
+TEXTURE2D(_HitLowAlbedoTex);
+SAMPLER(sampler_HitLowAlbedoTex);
+
+TEXTURE2D(_HitLowNormalSmoothTex);
+SAMPLER(sampler_HitLowNormalSmoothTex);
+
+RWStructuredBuffer<float> _OutputBuffer;
+
+float4 _HitDstRes;        // (W, H, 1/W, 1/H)
+float4 _HitFlags;         // x = hasPrevCamera, y = envHintScale, z = useLowGBuffer, w = isDeferred
+float4x4 _HitWorld2View;  // Unity worldToCameraMatrix (RH camera-space)
+float4x4 _HitInvViewProj; // (GL.GetGPUProjectionMatrix(P, true) * V).inverse
+float4x4 _HitPrevViewProj;
+
+// Unity L2 SH9 Ambient Probe coefficients (from RenderSettings.ambientProbe)
+float4 _HitSHAr;
+float4 _HitSHAg;
+float4 _HitSHAb;
+float4 _HitSHBr;
+float4 _HitSHBg;
+float4 _HitSHBb;
+float4 _HitSHC;
+
+float3 EvaluateSH9Irradiance(float3 normalWS)
+{
+    float4 n = float4(normalWS, 1.0);
+    float3 x1;
+    x1.r = dot(_HitSHAr, n);
+    x1.g = dot(_HitSHAg, n);
+    x1.b = dot(_HitSHAb, n);
+
+    float4 vB = n.xyzz * n.yzzx;
+    float3 x2;
+    x2.r = dot(_HitSHBr, vB);
+    x2.g = dot(_HitSHBg, vB);
+    x2.b = dot(_HitSHBb, vB);
+
+    float vC = n.x * n.x - n.y * n.y;
+    float3 x3 = _HitSHC.rgb * vC;
+    return max(x1 + x2 + x3, 0.0);
+}
+
+float3 SampleNormalSafe(float2 texUV)
+{
+    float3 nWS = SAMPLE_TEXTURE2D_LOD(_CameraNormalsTexture, sampler_CameraNormalsTexture, texUV, 0).xyz;
+
+#if defined(_GBUFFER_NORMALS_OCT)
+    float2 remappedOctNormalWS = Unpack888ToFloat2(nWS);
+    float2 octNormalWS = remappedOctNormalWS.xy * 2.0 - 1.0;
+    nWS = UnpackNormalOctQuadEncode(octNormalWS);
+#endif
+
+    float lenSq = dot(nWS, nWS);
+    return (lenSq > 1e-6) ? (nWS * rsqrt(lenSq)) : float3(0.0, 1.0, 0.0);
+}
+
+[numthreads(8, 8, 1)]
+void CSMain(uint3 id : SV_DispatchThreadID)
+{
+    uint dstW = (uint)_HitDstRes.x;
+    uint dstH = (uint)_HitDstRes.y;
+    if (id.x >= dstW || id.y >= dstH)
+    {
+        return;
+    }
+
+    // id.y = 0 corresponds to top row in NCHW tensor
+    float2 gridUV = (float2(id.xy) + 0.5) * _HitDstRes.zw;
+    float2 currNDC = float2(gridUV.x, 1.0 - gridUV.y); // Y-up [0, 1]
+
+#if UNITY_UV_STARTS_AT_TOP
+    float2 texUV = gridUV;
+#else
+    float2 texUV = currNDC;
+#endif
+
+    float rawDepth = SAMPLE_TEXTURE2D_LOD(_CameraDepthTexture, sampler_CameraDepthTexture, texUV, 0).r;
+#if UNITY_REVERSED_Z
+    bool isForeground = (rawDepth > 1e-5);
+    float eyeDepth = isForeground ? LinearEyeDepth(rawDepth, _ZBufferParams) : 0.0;
+#else
+    bool isForeground = (rawDepth < 1.0 - 1e-5);
+    float eyeDepth = isForeground ? LinearEyeDepth(rawDepth, _ZBufferParams) : 0.0;
+#endif
+
+    float3 albedo = float3(-1.0, -1.0, -1.0);
+    float3 viewNormal = float3(0.0, 0.0, 0.0);
+    float  linearDepth = 0.0;
+    float3 directRad = float3(0.0, 0.0, 0.0);
+    float  roughness = 0.0;
+    float3 envHint = float3(0.0, 0.0, 0.0);
+    float2 motionUV = float2(0.0, 0.0);
+
+    if (isForeground && eyeDepth > 1e-4 && eyeDepth < 1e4)
+    {
+        linearDepth = eyeDepth;
+        float2 aa = _HitDstRes.zw * 0.25;
+        float3 d0 = max(SAMPLE_TEXTURE2D_LOD(_HitColorTex, sampler_HitColorTex, clamp(texUV + float2(-aa.x, -aa.y), 0.0, 1.0), 0).rgb, 0.0);
+        float3 d1 = max(SAMPLE_TEXTURE2D_LOD(_HitColorTex, sampler_HitColorTex, clamp(texUV + float2( aa.x, -aa.y), 0.0, 1.0), 0).rgb, 0.0);
+        float3 d2 = max(SAMPLE_TEXTURE2D_LOD(_HitColorTex, sampler_HitColorTex, clamp(texUV + float2(-aa.x,  aa.y), 0.0, 1.0), 0).rgb, 0.0);
+        float3 d3 = max(SAMPLE_TEXTURE2D_LOD(_HitColorTex, sampler_HitColorTex, clamp(texUV + float2( aa.x,  aa.y), 0.0, 1.0), 0).rgb, 0.0);
+        float3 directCol = 0.25 * (d0 + d1 + d2 + d3);
+        directRad = directCol;
+
+        bool useLowGBuffer = (_HitFlags.z > 0.5);
+        float3 baseCol = saturate(directCol);
+        float smooth = 0.5;
+        if (useLowGBuffer)
+        {
+            float3 a0 = SAMPLE_TEXTURE2D_LOD(_HitLowAlbedoTex, sampler_HitLowAlbedoTex, clamp(texUV + float2(-aa.x, -aa.y), 0.0, 1.0), 0).rgb;
+            float3 a1 = SAMPLE_TEXTURE2D_LOD(_HitLowAlbedoTex, sampler_HitLowAlbedoTex, clamp(texUV + float2( aa.x, -aa.y), 0.0, 1.0), 0).rgb;
+            float3 a2 = SAMPLE_TEXTURE2D_LOD(_HitLowAlbedoTex, sampler_HitLowAlbedoTex, clamp(texUV + float2(-aa.x,  aa.y), 0.0, 1.0), 0).rgb;
+            float3 a3 = SAMPLE_TEXTURE2D_LOD(_HitLowAlbedoTex, sampler_HitLowAlbedoTex, clamp(texUV + float2( aa.x,  aa.y), 0.0, 1.0), 0).rgb;
+            baseCol = saturate(0.25 * (a0 + a1 + a2 + a3));
+
+            float s0 = SAMPLE_TEXTURE2D_LOD(_HitLowNormalSmoothTex, sampler_HitLowNormalSmoothTex, clamp(texUV + float2(-aa.x, -aa.y), 0.0, 1.0), 0).a;
+            float s1 = SAMPLE_TEXTURE2D_LOD(_HitLowNormalSmoothTex, sampler_HitLowNormalSmoothTex, clamp(texUV + float2( aa.x, -aa.y), 0.0, 1.0), 0).a;
+            float s2 = SAMPLE_TEXTURE2D_LOD(_HitLowNormalSmoothTex, sampler_HitLowNormalSmoothTex, clamp(texUV + float2(-aa.x,  aa.y), 0.0, 1.0), 0).a;
+            float s3 = SAMPLE_TEXTURE2D_LOD(_HitLowNormalSmoothTex, sampler_HitLowNormalSmoothTex, clamp(texUV + float2( aa.x,  aa.y), 0.0, 1.0), 0).a;
+            smooth = saturate(0.25 * (s0 + s1 + s2 + s3));
+        }
+        albedo = baseCol * 2.0 - 1.0;
+        roughness = saturate(1.0 - smooth);
+
+        float3 worldNormal = SampleNormalSafe(texUV);
+        float3 vN = mul((float3x3)_HitWorld2View, worldNormal);
+        float vLenSq = dot(vN, vN);
+        viewNormal = (vLenSq > 1e-6) ? (vN * rsqrt(vLenSq)) : float3(0.0, 0.0, 1.0);
+
+        envHint = EvaluateSH9Irradiance(worldNormal) * _HitFlags.y;
+
+        if (_HitFlags.x > 0.5)
+        {
+            float3 worldPos = ComputeWorldSpacePosition(currNDC, rawDepth, _HitInvViewProj);
+            float4 prevCS = mul(_HitPrevViewProj, float4(worldPos, 1.0));
+            if (prevCS.w > 1e-5)
+            {
+#if UNITY_UV_STARTS_AT_TOP
+                prevCS.y = -prevCS.y;
+#endif
+                float2 prevNDC = (prevCS.xy / prevCS.w) * 0.5 + 0.5;
+                float2 currGrid = gridUV * 2.0 - 1.0;
+                float2 prevGrid = float2(prevNDC.x * 2.0 - 1.0, (1.0 - prevNDC.y) * 2.0 - 1.0);
+                motionUV = clamp(prevGrid - currGrid, float2(-2.0, -2.0), float2(2.0, 2.0));
+            }
+        }
+    }
+
+    uint pixel = id.y * dstW + id.x;
+    uint plane = dstW * dstH;
+    _OutputBuffer[pixel]              = albedo.r;
+    _OutputBuffer[plane + pixel]      = albedo.g;
+    _OutputBuffer[2u * plane + pixel] = albedo.b;
+    _OutputBuffer[3u * plane + pixel] = viewNormal.x;
+    _OutputBuffer[4u * plane + pixel] = viewNormal.y;
+    _OutputBuffer[5u * plane + pixel] = viewNormal.z;
+    _OutputBuffer[6u * plane + pixel] = linearDepth;
+    _OutputBuffer[7u * plane + pixel] = directRad.r;
+    _OutputBuffer[8u * plane + pixel] = directRad.g;
+    _OutputBuffer[9u * plane + pixel] = directRad.b;
+    _OutputBuffer[10u * plane + pixel] = roughness;
+    _OutputBuffer[11u * plane + pixel] = envHint.r;
+    _OutputBuffer[12u * plane + pixel] = envHint.g;
+    _OutputBuffer[13u * plane + pixel] = envHint.b;
+    _OutputBuffer[14u * plane + pixel] = motionUV.x;
+    _OutputBuffer[15u * plane + pixel] = motionUV.y;
+}

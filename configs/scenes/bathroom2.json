@@ -1,0 +1,28 @@
+{
+  "scene_id": "bathroom2",
+  "split": "train",
+  "use_scene_cameras": true,
+  "anchors": [
+    {"loc": [4.4, -48.0, 16.5], "target": [0.0, -10.0, 11.0], "lens_mm": 34.0},
+    {"loc": [-8.0, -45.0, 16.0], "target": [2.0, -8.0, 11.0], "lens_mm": 30.0},
+    {"loc": [10.0, -35.0, 17.5], "target": [-4.0, 0.0, 10.5], "lens_mm": 28.0},
+    {"loc": [-6.0, 8.0, 17.0], "target": [2.0, -30.0, 11.0], "lens_mm": 28.0},
+    {"loc": [9.0, 10.0, 18.0], "target": [-5.0, -25.0, 10.0], "lens_mm": 28.0}
+  ],
+  "pos_jitter": [2.0, 2.5, 1.5],
+  "target_jitter": [5.0, 5.0, 2.5],
+  "rot_jitter": [0.08, 0.03, 0.25],
+  "lens_jitter_ratio": [0.85, 1.15],
+  "raycast_check": true,
+  "min_clearance_m": 2.0,
+  "min_forward_dist_m": 8.0,
+  "lights": {
+    "move_point_area": false,
+    "sun_rot_jitter_deg": [20.0, 8.0, 90.0],
+    "energy_scale": [0.7, 1.5],
+    "color_temp_jitter": true,
+    "sky_strength_scale": [0.7, 1.4],
+    "perturb_emissives": true,
+    "emissive_scale": [0.7, 1.5]
+  }
+}
