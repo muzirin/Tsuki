@@ -1,4 +1,6 @@
-# Tsuki — Real-Time Neural Rendering Suite
+# Tsuki — `arch/hit-v1` (HiT-NeuralGI v1)
+
+> **Branch Focus (`arch/hit-v1`):** Isolated **HiT-NeuralGI v1** architecture track — Geometry-Guided Dynamic Token Grouping (`SlotRouter` & `BipartiteSoftRouter`), `HiT-Small` (~30.1M), 10-channel G-buffer inputs, Joint Bilateral Upsampling (JBU), and 11-scene Stage-3 training/evaluation. See [`BRANCHING.md`](BRANCHING.md) for all architecture & engine tracks.
 
 **Flagship Module (`v0.1.0`): HiT-NeuralGI** — Real-Time Forward Neural Global Illumination via Geometry-Guided Dynamic Token Grouping, Deep-Skip Temporal Caching (`8L -> 2L`), `8.2 KB` Zero-Leak Soft Prompts, and Dual-Engine TensorRT Deployment (**Unity 2022.3 URP 14 up to 180 FPS** on RTX 5060 Laptop + **Vulkan MoerEngine**).
 
