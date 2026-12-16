@@ -1,4 +1,11 @@
-# Tsuki — Real-Time Neural Rendering Suite
+# Tsuki — `engine/unity-urp` (Unity 2022.3 URP 14 Plugin)
+
+> **Branch Focus (`engine/unity-urp`):** Self-contained Unity 2022.3 URP 14 deployment track (`integrations/unity-urp/`), TensorRT `.plan` compiler (`export/build_tensorrt_plans.py`), and `8.2 KB` Soft Prompt style packs (`weights/style_packs/`).
+>
+> **Unity Package Manager (UPM) Git URL:**
+> ```text
+> https://github.com/muzirin/Tsuki.git?path=/integrations/unity-urp#engine/unity-urp
+> ```
 
 **Flagship Module (`v0.1.0`): HiT-NeuralGI** — Real-Time Forward Neural Global Illumination via Geometry-Guided Dynamic Token Grouping, Deep-Skip Temporal Caching (`8L -> 2L`), `8.2 KB` Zero-Leak Soft Prompts, and Dual-Engine TensorRT Deployment (**Unity 2022.3 URP 14 up to 180 FPS** on RTX 5060 Laptop + **Vulkan MoerEngine**).
 
