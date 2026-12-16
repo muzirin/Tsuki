@@ -1,38 +1,18 @@
-"""HiT-NeuralGI model package (Stage 1-4)."""
+"""Pure-CNN ConvNeXt U-Net model package (arch/conv-unet track)."""
 
-from .bottleneck import BottleneckTransformer, GlobalTransformerBlock
 from .config import HiTNeuralGIConfig, VALID_ROUTER_INPUTS, VALID_ROUTER_TYPES
-from .decoder import SoftUngroupDecoder
-from .encoder import (
-    DWConvFFN,
-    HeadRMSNorm,
-    LocalTransformerBlock,
-    LocalWindowAttention,
-    ShallowPatchEncoder,
-    build_2d_sincos_pos_embed,
-    build_normalized_grid_coords,
-)
-from .hit_neuralgi import HiTNeuralGI
+from .conv_unet import ConvNeXtBlock2d, ConvUNetGI
 from .jbu import JointBilateralUpsampler
-from .router import BipartiteSoftRouter, FixedCapacitySlotRouter, LocalBipartiteFastRouter
+
+# Drop-in alias so shared train/eval scripts run directly with ConvUNetGI on this branch.
+HiTNeuralGI = ConvUNetGI
 
 __all__ = [
     "HiTNeuralGIConfig",
     "VALID_ROUTER_TYPES",
     "VALID_ROUTER_INPUTS",
-    "HeadRMSNorm",
-    "build_2d_sincos_pos_embed",
-    "build_normalized_grid_coords",
-    "LocalWindowAttention",
-    "DWConvFFN",
-    "LocalTransformerBlock",
-    "ShallowPatchEncoder",
-    "BipartiteSoftRouter",
-    "FixedCapacitySlotRouter",
-    "LocalBipartiteFastRouter",
-    "GlobalTransformerBlock",
-    "BottleneckTransformer",
-    "SoftUngroupDecoder",
-    "JointBilateralUpsampler",
+    "ConvNeXtBlock2d",
+    "ConvUNetGI",
     "HiTNeuralGI",
+    "JointBilateralUpsampler",
 ]
