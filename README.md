@@ -1,4 +1,6 @@
-# Tsuki — Real-Time Neural Rendering Suite
+# Tsuki — `engine/vulkan` (Vulkan / MoerEngine Integration)
+
+> **Branch Focus (`engine/vulkan`):** Native Vulkan RenderGraph + TensorRT 10.13 deployment track (`integrations/moer-engine/`), TensorRT `.plan` compiler (`export/build_tensorrt_plans.py`), and `8.2 KB` Soft Prompt style packs (`weights/style_packs/`). See [`BRANCHING.md`](BRANCHING.md) for all architecture & engine tracks.
 
 **Flagship Module (`v0.1.0`): HiT-NeuralGI** — Real-Time Forward Neural Global Illumination via Geometry-Guided Dynamic Token Grouping, Deep-Skip Temporal Caching (`8L -> 2L`), `8.2 KB` Zero-Leak Soft Prompts, and Dual-Engine TensorRT Deployment (**Unity 2022.3 URP 14 up to 180 FPS** on RTX 5060 Laptop + **Vulkan MoerEngine**).
 
