@@ -1,4 +1,8 @@
-# Tsuki — Real-Time Neural Rendering Suite
+# Tsuki — `arch/hit-v2.1-unstable` (HiT-NeuralGI v2.1 Experimental)
+
+> **⚠️ UNSTABLE / EXPERIMENTAL BRANCH (`arch/hit-v2.1-unstable`)**  
+> This branch tracks the experimental **HiT-NeuralGI v2.1 Metric 3D-Aware** upgrade (fixed-scale metric depth I/O `d_log` / `d_near`, patch discontinuity `Δd` routing, and 3D distance-decay bottleneck attention bias to fix long-range spurious color bleeding and cross-depth tile leakage).  
+> **Breaking changes:** Incompatible with `v0.1.0` / `arch/hit-v2` checkpoints and ONNX/TensorRT `.plan` contracts. Not recommended for production use. See [`docs/PLAN_V2.1.md`](docs/PLAN_V2.1.md) and [`BRANCHING.md`](BRANCHING.md).
 
 **Flagship Module (`v0.1.0`): HiT-NeuralGI** — Real-Time Forward Neural Global Illumination via Geometry-Guided Dynamic Token Grouping, Deep-Skip Temporal Caching (`8L -> 2L`), `8.2 KB` Zero-Leak Soft Prompts, and Dual-Engine TensorRT Deployment (**Unity 2022.3 URP 14 up to 180 FPS** on RTX 5060 Laptop + **Vulkan MoerEngine**).
 
