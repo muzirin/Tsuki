@@ -1,0 +1,23 @@
+{
+  "name": "com.muzirin.tsuki.hit-neuralgi",
+  "version": "0.1.0",
+  "displayName": "Tsuki - HiT-NeuralGI URP 14",
+  "description": "Real-time TensorRT neural indirect illumination (HiT-NeuralGI) for Unity 2022.3 URP 14 with Albedo Demodulation, Depth-Validated 3D Reprojection, 1-Frame Variance-Clipped TAA, and Soft Prompt style packs.",
+  "unity": "2022.3",
+  "unityRelease": "0f1",
+  "license": "Apache-2.0",
+  "author": {
+    "name": "Li Shuling",
+    "url": "https://github.com/muzirin/Tsuki"
+  },
+  "keywords": [
+    "neural-rendering",
+    "global-illumination",
+    "urp",
+    "tensorrt",
+    "real-time-gi"
+  ],
+  "dependencies": {
+    "com.unity.render-pipelines.universal": "14.0.0"
+  }
+}

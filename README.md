@@ -45,6 +45,22 @@
 
 ---
 
+## Branch Topology (Spark-Style Architecture & Engine Tracks)
+
+Tsuki uses an Apache Spark-style branch layout to keep `main` unified while isolating release snapshots, neural rendering architectures, and runtime engine plugins:
+
+- **`main`** — Unified trunk (v1, v2, CNN baselines, engine integrations, paper source)
+- **`branch-0.1`** — Frozen `v0.1.0` / JCGT technical report maintenance branch
+- **`arch/hit-v1`** — HiT-NeuralGI v1 (`SlotRouter`, `BipartiteSoftRouter`, `HiT-Small`, 10-ch)
+- **`arch/hit-v2`** — HiT-NeuralGI v2 (14-ch, Deep-Skip Temporal Cache `8L -> 2L`, `8.2 KB` Soft Prompts)
+- **`arch/conv-unet`** — Pure-CNN `ConvNeXtUNet` baseline (`configs/exp6_conv_unet.json`)
+- **`engine/unity-urp`** — Self-contained Unity 2022.3 URP 14 UPM plugin (`https://github.com/muzirin/Tsuki.git?path=/integrations/unity-urp#engine/unity-urp`)
+- **`engine/vulkan`** — Vulkan / MoerEngine RenderGraph + TensorRT integration
+
+See [`BRANCHING.md`](BRANCHING.md) for maintenance rules and reserved future tracks.
+
+---
+
 ## Repository Structure
 ```text
 Tsuki/
