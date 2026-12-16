@@ -53,6 +53,7 @@ Tsuki uses an Apache Spark-style branch layout to keep `main` unified while isol
 - **`branch-0.1`** — Frozen `v0.1.0` / JCGT technical report maintenance branch
 - **`arch/hit-v1`** — HiT-NeuralGI v1 (`SlotRouter`, `BipartiteSoftRouter`, `HiT-Small`, 10-ch)
 - **`arch/hit-v2`** — HiT-NeuralGI v2 (14-ch, Deep-Skip Temporal Cache `8L -> 2L`, `8.2 KB` Soft Prompts)
+- **`arch/hit-v2.1-unstable`** *(UNSTABLE / Experimental)* — Metric 3D-aware roadmap (metric depth I/O, patch discontinuity `Δd`, 3D distance-decay attention bias; breaking I/O contract)
 - **`arch/conv-unet`** — Pure-CNN `ConvNeXtUNet` baseline (`configs/exp6_conv_unet.json`)
 - **`engine/unity-urp`** — Self-contained Unity 2022.3 URP 14 UPM plugin (`https://github.com/muzirin/Tsuki.git?path=/integrations/unity-urp#engine/unity-urp`)
 - **`engine/vulkan`** — Vulkan / MoerEngine RenderGraph + TensorRT integration
